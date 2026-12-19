@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, Mock, call, create_autospec, patch
 
 import aiohttp
 
-ROOT = Path(__file__).resolve().parents[1] / "yzj"
+ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = json.loads((ROOT / "plugin.json").read_text())
 URL = "https://example.invalid:8443/send?yzjtype=12&yzjtoken=fake%2Btest"
 MESSAGE = {
@@ -57,7 +57,7 @@ class StreamContent:
 
 
 @dataclass(frozen=True)
-class ChannelMessage:
+class ChannelMessageV1:
     sender_id: str
     content: tuple
     session_id: str = ""
@@ -68,6 +68,10 @@ class ChannelMessage:
     message_id: str = ""
     acl_sender_id: str = ""
     session_scope: str = "default"
+
+
+@dataclass(frozen=True)
+class ChannelMessage(ChannelMessageV1):
     sender_name: str = ""
     thread_id: str = ""
     actor_unknown: bool = False
@@ -201,6 +205,9 @@ def outgoing(target="sender", metadata=None, kind="text"):
 
 class ProtocolTests(unittest.TestCase):
     def test_registration(self):
+        self.assertEqual(MANIFEST["id"], SPEC.name)
+        self.assertTrue(MANIFEST["version"])
+        self.assertEqual(MANIFEST["sdk"]["version"], "1.0.0")
         self.assertIn("channels", MANIFEST["sdk"]["capabilities"])
         self.assertEqual(SPEC.name, "yzj")
         self.assertFalse(SPEC.streaming)
@@ -246,6 +253,12 @@ class ProtocolTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             protocol.outbound_payload(outgoing(kind="image"))
+
+    def test_sdk_1_0_and_1_1_message(self):
+        with patch.object(protocol, "ChannelMessage", ChannelMessageV1):
+            msg = incoming()
+        self.assertEqual(msg.sender_id, MESSAGE["operatorOpenid"])
+        self.assertEqual(msg.metadata["replyPersonName"], "小明")
 
     def test_control(self):
         for frame in (

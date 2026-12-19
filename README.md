@@ -4,7 +4,7 @@
 
 [![GitHub 仓库](https://img.shields.io/badge/GitHub-qwenpaw--yzj-black.svg?logo=github)](https://github.com/voe7/qwenpaw-yzj)
 [![QwenPaw 2.x](https://img.shields.io/badge/QwenPaw-2.x-7357E8.svg)](https://github.com/agentscope-ai/QwenPaw)
-[![插件 SDK 1.2.0](https://img.shields.io/badge/Plugin_SDK-1.2.0-green.svg)](yzj/plugin.json)
+[![插件 SDK 1.0.0](https://img.shields.io/badge/Plugin_SDK-1.0.0-green.svg)](plugin.json)
 [![Python 3.11–3.13](https://img.shields.io/badge/Python-3.11%20~%203.13-blue.svg?logo=python)](https://www.python.org/downloads/)
 [![许可证 Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-red.svg?logo=apache)](LICENSE)
 
@@ -67,18 +67,31 @@
 ### 1. 准备环境
 
 - **QwenPaw** — 初始化 QwenPaw 2.x，给目标智能体配置可用模型。
-- **运行环境** — 使用 Python 3.11–3.13 和公开插件 SDK 1.2.0。插件依赖 [aiohttp](yzj/requirements.txt)（`>=3.9,<4`）。
+- **运行环境** — 使用 Python 3.11–3.13 和支持插件 SDK 1.0.0 的 QwenPaw（如 2.3.0）。插件依赖 [aiohttp](requirements.txt)（`>=3.9,<4`）。
 - **云之家** — 将支持 WebSocket 收消息的机器人加入专用测试群，保存完整的 HTTPS 发送地址。确认宿主能访问该地址和同一主机、端口上的 WSS 服务。
 
 ### 2. 安装插件
 
-在仓库根目录执行以下命令，安装包含 [`plugin.json`](yzj/plugin.json) 的完整 `yzj/` 目录。
+仓库根目录就是插件目录。QwenPaw 只在指定目录直接查找 [`plugin.json`](plugin.json)，不会递归搜索。按部署方式选择一组命令。
+
+**本机**　在仓库根目录执行。
 
 ```bash
-qwenpaw plugin install ./yzj
+qwenpaw plugin install .
 qwenpaw plugin list
 qwenpaw plugin info yzj
 ```
+
+**Docker**　若已将仓库挂载或复制到容器内的 `/app/working/shared/qwenpaw-yzj`，先更新挂载源或重新复制新版文件，再从宿主机执行。
+
+```bash
+docker exec -it qwenpaw qwenpaw plugin install /app/working/shared/qwenpaw-yzj
+docker exec -it qwenpaw qwenpaw plugin info yzj
+```
+
+若提示 `plugin.json not found`，请检查容器内该目录是否直接包含 `plugin.json`。旧版仓库将插件放在子目录中，请更新仓库并使用根目录，避免继续加载旧清单。
+
+> QwenPaw 会复制整个源目录，包括测试、文档、`.git` 和本地虚拟环境。部署时可只复制下方[目录结构](#目录结构)中的五个插件文件到同一目录，避免带入无关文件或本地凭据。
 
 确认插件 ID 为 `yzj`，并检查依赖是否安装成功。运行中的 QwenPaw 会尝试热安装。若宿主尚未运行，执行 `qwenpaw app` 启动并加载插件。若曾禁用插件，请先在插件管理中重新启用。
 
@@ -104,7 +117,7 @@ qwenpaw plugin info yzj
 
 ### 插件字段
 
-[通道注册入口](yzj/main.py) 通过 `ChannelSpec.config_fields` 声明两个字段。插件仅通过 `context.config.secret("sendMsgUrl")` 读取发送地址。
+[通道注册入口](main.py) 通过 `ChannelSpec.config_fields` 声明两个字段。插件仅通过 `context.config.secret("sendMsgUrl")` 读取发送地址。
 
 | 名称 | 用途 | 敏感 | 默认值 |
 | --- | --- | --- | --- |
@@ -154,6 +167,16 @@ qwenpaw plugin info yzj
 | 5. 停止与重启 | 关闭频道，再启用并发送新标记 | 关闭后停止重试，重新启用后无重复回复 |
 
 ### 常见问题
+
+**安装时提示 `Unsupported SDK version` 怎么办？**
+
+QwenPaw 要求 `sdk.version` 与宿主 SDK 的主版本相同，且不能高于宿主支持的版本。[2.3.0](https://github.com/agentscope-ai/QwenPaw/blob/v2.3.0/src/qwenpaw/plugins/sdk_version.py) 支持到 1.0.0，[2.3.0.post1](https://github.com/agentscope-ai/QwenPaw/blob/v2.3.0.post1/src/qwenpaw/plugins/sdk_version.py) 支持到 1.1.0，[2.3.1](https://github.com/agentscope-ai/QwenPaw/blob/v2.3.1/src/qwenpaw/plugins/sdk_version.py) 支持到 1.2.0。本插件声明 1.0.0。若报错仍显示 1.2.0，请先确认容器挂载或复制的是新版文件。
+
+若更新后仍报错，请在宿主机执行以下命令，并反馈版本输出和完整报错（请先脱敏）。
+
+```bash
+docker exec qwenpaw qwenpaw --version
+```
 
 **看不到服务端记录，如何确认已连接？**
 
@@ -210,14 +233,14 @@ qwenpaw plugin info yzj
 
 ```text
 .
-├── yzj/                  # 可直接安装的插件目录
-│   ├── plugin.json       # SDK 版本、能力与 Python 入口
-│   ├── main.py           # 注册 ChannelSpec 和配置字段
-│   ├── channel.py        # 连接、心跳、重连、去重、投递、发送与停止
-│   ├── protocol.py       # 地址推导、帧解析、SDK 消息映射与回复体
-│   └── requirements.txt  # 运行依赖
+├── plugin.json           # SDK 版本、能力与 Python 入口
+├── main.py               # 注册 ChannelSpec 和配置字段
+├── channel.py            # 连接、心跳、重连、去重、投递、发送与停止
+├── protocol.py           # 地址推导、帧解析、SDK 消息映射与回复体
+├── requirements.txt      # 运行依赖
 ├── tests/
 │   └── test_yzj.py       # SDK 和网络替身、离线测试
+├── ruff.toml             # 本地代码检查配置
 ├── LICENSE
 └── README.md
 ```
@@ -231,12 +254,12 @@ qwenpaw plugin info yzj
 在仓库根目录运行以下命令。测试只依赖 Python 标准库和 aiohttp，无需安装或启动 QwenPaw，也不会连接云之家。
 
 ```bash
-python3.11 -m venv .venv
-.venv/bin/python -m pip install -r yzj/requirements.txt
-.venv/bin/python -Werror -m unittest discover -s tests -v
+python3.11 -m venv ../qwenpaw-yzj-venv
+../qwenpaw-yzj-venv/bin/python -m pip install -r requirements.txt
+../qwenpaw-yzj-venv/bin/python -Werror -m unittest discover -s tests -v
 ```
 
-当前共 26 项测试，覆盖插件注册、协议解析、消息投递、引用回复、超时、重连、脱敏和资源清理。
+当前共 27 项测试，覆盖插件注册、旧版 SDK 消息兼容、协议解析、消息投递、引用回复、超时、重连、脱敏和资源清理。
 
 ---
 
@@ -245,7 +268,7 @@ python3.11 -m venv .venv
 Connect a YunZhiJia group to a QwenPaw 2.x agent with the `yzj` Python plugin. Each instance connects to one bot. Groups sharing a `robotId` share conversation history, so use a separate bot and instance per group if you need isolation.
 
 1. Configure a model for your agent and add a WebSocket-enabled bot to a test group.
-2. Run `qwenpaw plugin install ./yzj` from the repository root. Check `qwenpaw plugin info yzj` and start `qwenpaw app` if needed.
+2. Run `qwenpaw plugin install .` from the repository root. In Docker, use the container path that directly contains `plugin.json`. QwenPaw copies the entire directory, so keep local credentials and virtual environments outside the installation source. Check `qwenpaw plugin info yzj` and start `qwenpaw app` if needed.
 3. Select the agent in the [Console](http://127.0.0.1:8088/). Under **Settings → Channels → 云之家**, enter the full HTTPS send URL, enable the channel and save. Keep the URL private because it contains `yzjtoken`.
 4. Mention the bot in the group and check for a single reply. Mentions are optional unless you enable `require_mention`.
 

@@ -1,0 +1,4 @@
+extend-exclude = ["QwenPaw", "openclaw-yzj"]
+
+[lint.isort]
+known-third-party = ["qwenpaw"]

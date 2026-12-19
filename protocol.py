@@ -97,9 +97,12 @@ def decode_frame(data: str) -> ChannelMessage | dict | None:
     mentioned = bool(bot and re.search(r"@" + re.escape(bot) + r"(?!\w)", text))
     # inbound-dispatcher.ts routes every event by robotId as a group.
     # groupType only changes notifications, not session or ACL identity.
+    # SDK 1.0 and 1.1 only carry the display name in our reply metadata.
+    sender_fields = (
+        {"sender_name": name} if hasattr(ChannelMessage, "sender_name") else {}
+    )
     return ChannelMessage(
         sender_id=sender,
-        sender_name=name,
         acl_sender_id=sender,
         session_id=f"yzj:{robot}",
         session_scope="group",
@@ -114,6 +117,7 @@ def decode_frame(data: str) -> ChannelMessage | dict | None:
             "replySummary": text,
             "replyPersonName": name,
         },
+        **sender_fields,
     )
 
 
