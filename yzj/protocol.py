@@ -56,14 +56,6 @@ def decode_frame(data: str) -> ChannelMessage | dict | None:
     kind = _name(record.get("type"))
     if kind == "robotmessage":
         record = record.get("msg")
-    elif cmd == "directpush" or kind == "msgchg":
-        if record.get("needAck") is True and _number(record.get("seq")):
-            return {"cmd": "ack", "seq": record["seq"]}
-        return None
-    elif not _number(record.get("type")) and (
-        cmd or kind or _name(record.get("event"))
-    ):
-        return None
 
     strings = (
         "robotId",
@@ -79,6 +71,13 @@ def decode_frame(data: str) -> ChannelMessage | dict | None:
         or not _number(record.get("time"))
         or not _number(record.get("type"))
     ):
+        # A complete business message takes precedence over control names.
+        if kind != "robotmessage" and (cmd == "directpush" or kind == "msgchg"):
+            if record.get("needAck") is True and _number(record.get("seq")):
+                return {"cmd": "ack", "seq": record["seq"]}
+            return None
+        if kind != "robotmessage" and (cmd or kind or _name(record.get("event"))):
+            return None
         raise ValueError("Incomplete robot message")
     if record["type"] != 2:
         return None  # No media support.
