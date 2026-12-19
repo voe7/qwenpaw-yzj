@@ -11,6 +11,9 @@ from qwenpaw.plugins.messages import ContentBlock
 
 def websocket_url(send_url: str) -> str:
     try:
+        # urlsplit silently strips tabs and newlines, even inside the host.
+        if not send_url.isprintable():
+            raise ValueError
         parts = urlsplit(send_url)
         if (
             parts.scheme != "https"
@@ -21,13 +24,12 @@ def websocket_url(send_url: str) -> str:
             or any(c.isspace() for c in parts.netloc)
         ):
             raise ValueError
+        query = parse_qs(parts.query, keep_blank_values=True, errors="strict")
+        token = query.get("yzjtoken", [""])[0].strip()
     except ValueError:
         # Parser exceptions may include the full URL.
         raise ValueError("Invalid HTTPS sendMsgUrl") from None
 
-    token = (
-        parse_qs(parts.query, keep_blank_values=True).get("yzjtoken", [""])[0].strip()
-    )
     if not token:
         raise ValueError("Missing yzjtoken in sendMsgUrl")
     return f"wss://{parts.netloc}/xuntong/websocket?yzjtoken={quote(token, safe='')}"

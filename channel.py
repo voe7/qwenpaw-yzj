@@ -17,6 +17,12 @@ DEDUPE_TTL = 600
 TRANSPORT_ERRORS = (aiohttp.ClientError, OSError, RuntimeError, ValueError)
 
 
+async def _reject_redirect(session, context, params):
+    # ws_connect has no allow_redirects flag. Never leave the configured WSS endpoint.
+    params.response.close()
+    raise RuntimeError("YunZhiJia WebSocket redirect refused")
+
+
 class Inbox:
     """Per-start callback. Old callbacks cannot enqueue into a new instance."""
 
@@ -28,8 +34,14 @@ class Inbox:
 
     def submit(self, message: ChannelMessage) -> None:
         # Synchronous platform callbacks may arrive from a non-asyncio thread.
-        if self.active:
-            self.loop.call_soon_threadsafe(self._deliver, message)
+        if not self.active:
+            return
+        try:
+            # asyncio logs callback arguments on slow or failed callbacks.
+            self.loop.call_soon_threadsafe(lambda: self._deliver(message))
+        except RuntimeError:
+            if not self.loop.is_closed():
+                raise
 
     async def close(self) -> None:
         self.active = False
@@ -46,15 +58,20 @@ class Inbox:
             return
         try:
             self.context.receive(message)
-        except (ValueError, RuntimeError, asyncio.QueueFull):
-            self.context.logger.warning("YunZhiJia inbound delivery failed")
+        except Exception as exc:  # noqa: BLE001 - host errors may include message text
+            reason = type(exc).__name__
+        else:
+            if mid:
+                self.seen[mid] = now + DEDUPE_TTL
             return
-        if mid:
-            self.seen[mid] = now + DEDUPE_TTL
+        self.context.logger.warning(
+            "YunZhiJia inbound delivery failed", fields={"reason": reason}
+        )
 
 
 class YunZhiJia:
     def __init__(self):
+        self._stop_lock = asyncio.Lock()
         self._scope: ResourceScope | None = None
         self._session: aiohttp.ClientSession | None = None
         self._socket: aiohttp.ClientWebSocketResponse | None = None
@@ -73,7 +90,7 @@ class YunZhiJia:
         try:
             millis = context.config.get("timeout")
             timeout = float(10000 if millis is None else millis) / 1000
-            if not math.isfinite(timeout) or timeout <= 0:
+            if isinstance(millis, bool) or not math.isfinite(timeout) or timeout <= 0:
                 raise ValueError
         except (ValueError, TypeError, OverflowError):
             raise ValueError("Expected a positive timeout in milliseconds") from None
@@ -82,12 +99,15 @@ class YunZhiJia:
         self._send_url = url
         self._inbox = Inbox(context)
         try:
+            trace = aiohttp.TraceConfig()
+            trace.on_request_redirect.append(_reject_redirect)
             # LIFO release: cancel reader, close current socket, close HTTP pool.
             # One deferred closer covers all reconnects without retaining old sockets.
             self._session = scope.connection(
                 aiohttp.ClientSession(
                     timeout=aiohttp.ClientTimeout(total=timeout),
                     cookie_jar=aiohttp.DummyCookieJar(),
+                    trace_configs=[trace],
                 ),
                 "yzj HTTP",
             )
@@ -99,25 +119,27 @@ class YunZhiJia:
             raise
 
     async def stop(self, context: ChannelContext) -> bool:
-        if self._scope is None:
+        scope = self._scope
+        async with self._stop_lock:
+            if scope is None or scope is not self._scope:
+                return True
+            if self._inbox:
+                self._inbox.active = False
+            self._send_url = ""
+            try:
+                await scope.close()
+            except (RuntimeError, TimeoutError):
+                # SDK retains failed registrations. Leave ownership for a retry.
+                return False
+            if (
+                not scope.closed
+                or (self._task is not None and not self._task.done())
+                or self._socket is not None
+                or (self._session is not None and not self._session.closed)
+            ):
+                return False
+            self._scope = self._session = self._task = self._inbox = None
             return True
-        if self._inbox:
-            self._inbox.active = False
-        try:
-            await self._scope.close()
-        except (RuntimeError, TimeoutError):
-            # SDK retains failed registrations. Leave ownership for a retry.
-            return False
-        if (
-            not self._scope.closed
-            or (self._task is not None and not self._task.done())
-            or self._socket is not None
-            or (self._session is not None and not self._session.closed)
-        ):
-            return False
-        self._scope = self._session = self._task = self._inbox = None
-        self._send_url = ""
-        return True
 
     async def send(self, context: ChannelContext, message: OutgoingMessage) -> None:
         if not self._inbox or not self._inbox.active or self._session is None:
@@ -130,7 +152,7 @@ class YunZhiJia:
                 self._send_url, json=payload, allow_redirects=False
             ) as response:
                 status = response.status
-        except TRANSPORT_ERRORS:
+        except (*TRANSPORT_ERRORS, TypeError):
             raise RuntimeError("YunZhiJia HTTP request failed") from None
         if not 200 <= status < 300:
             raise RuntimeError(f"YunZhiJia HTTP {status}")

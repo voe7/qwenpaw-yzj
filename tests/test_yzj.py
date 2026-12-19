@@ -224,6 +224,10 @@ class ProtocolTests(unittest.TestCase):
         )
         for url in [
             "bad",
+            "http://example.invalid/send?yzjtoken=fake",
+            "https://user:fake@example.invalid/send?yzjtoken=x",
+            "https://example.\ninvalid/send?yzjtoken=fake",
+            "https://example.invalid/send?yzjtoken=fake%ff",
             "https://example.invalid",
             "https://example.invalid/send?yzjtoken=%20",
             "https://example.invalid:fake?yzjtoken=x",
@@ -448,6 +452,7 @@ class ChannelTests(unittest.IsolatedAsyncioTestCase):
             asyncio.get_running_loop()
         )
         await asyncio.to_thread(inbox.submit, incoming())
+        await asyncio.sleep(0)  # The thread can finish before its callback runs.
         self.assertEqual(delivered, [owner])
         inbox.submit(incoming())
         inbox.submit(incoming(msgId=""))
@@ -459,6 +464,13 @@ class ChannelTests(unittest.IsolatedAsyncioTestCase):
         inbox.submit(incoming(msgId="later"))
         await asyncio.sleep(0)
         self.assertEqual(len(delivered), 3)
+
+    async def test_thread_submit_after_loop_shutdown(self):
+        inbox = channel.Inbox(self.ctx)
+        inbox.loop = asyncio.new_event_loop()
+        inbox.loop.close()
+        await asyncio.to_thread(inbox.submit, incoming())
+        self.ctx.receive.assert_not_called()
 
     async def test_stop_retry(self):
         await self.start()
@@ -473,6 +485,24 @@ class ChannelTests(unittest.IsolatedAsyncioTestCase):
         self.socket.closed = True
         self.assertTrue(await self.bot.stop(self.ctx))
         self.assertFalse(self.ctx.resources.handles)
+
+    async def test_concurrent_stop_closes_once(self):
+        await self.start()
+        results = await asyncio.gather(self.bot.stop(self.ctx), self.bot.stop(self.ctx))
+        self.assertEqual(results, [True, True])
+        self.client.close.assert_awaited_once()
+        self.socket.close.assert_awaited_once()
+
+    async def test_ws_redirect_closes_response_before_following(self):
+        await self.start()
+        (trace,) = self.factory.call_args.kwargs["trace_configs"]
+        trace.freeze()
+        response = Mock()
+        with self.assertRaisesRegex(RuntimeError, "redirect"):
+            await trace.on_request_redirect.send(
+                self.client, None, SimpleNamespace(response=response)
+            )
+        response.close.assert_called_once()
 
     async def test_stop_during_handshake_cancels_reader(self):
         cancelled = asyncio.Event()
@@ -560,7 +590,7 @@ class ChannelTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self.bot.stop(self.ctx))
 
     async def test_start_rejects_invalid_config(self):
-        for timeout in (0, -1, "bad", float("inf"), float("nan")):
+        for timeout in (True, 0, -1, "bad", float("inf"), float("nan")):
             self.ctx.config.get.return_value = timeout
             with (
                 self.subTest(timeout=timeout),
@@ -628,6 +658,13 @@ class ChannelTests(unittest.IsolatedAsyncioTestCase):
         self.ctx.config.get.assert_called_once_with("timeout")
         self.assertEqual(self.factory.call_args.kwargs["timeout"].total, 0.25)
         self.client.post.return_value.__aenter__.side_effect = TimeoutError(URL)
+        with self.assertRaisesRegex(RuntimeError, "^YunZhiJia HTTP request failed$"):
+            await self.bot.send(self.ctx, outgoing())
+        self.client.post.assert_called_once()
+
+    async def test_http_serialization_error_redacted(self):
+        await self.start()
+        self.client.post.side_effect = TypeError(URL)
         with self.assertRaisesRegex(RuntimeError, "^YunZhiJia HTTP request failed$"):
             await self.bot.send(self.ctx, outgoing())
         self.client.post.assert_called_once()
@@ -707,10 +744,16 @@ class ChannelTests(unittest.IsolatedAsyncioTestCase):
             "YunZhiJia WebSocket disconnected",
             fields={"reason": "ClientConnectionError", "retry_seconds": 1},
         )
-        self.ctx.receive.side_effect = RuntimeError(detail)
+        self.ctx.receive.side_effect = KeyError(detail)
         self.bot._inbox.submit(incoming(content=detail))
         await asyncio.sleep(0)
-        self.assertEqual(self.ctx.logger.warning.call_count, 2)
+        self.ctx.logger.warning.assert_called_with(
+            "YunZhiJia inbound delivery failed", fields={"reason": "KeyError"}
+        )
+        self.ctx.receive.side_effect = None
+        self.bot._inbox.submit(incoming())
+        await asyncio.sleep(0)
+        self.ctx.receive.assert_called_with(incoming())
         self.client.post.side_effect = aiohttp.ClientError(detail)
         with self.assertRaises(RuntimeError) as error:
             await self.bot.send(self.ctx, outgoing())
