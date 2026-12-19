@@ -46,18 +46,16 @@ def _name(value: object) -> str:
 def decode_frame(data: str) -> ChannelMessage | dict | None:
     """Return a message, an ACK to write, or None for an ignored control/frame."""
     try:
-        record = json.loads(data)
+        frame = json.loads(data)
     except json.JSONDecodeError:
-        record = data  # Plain ping/pong are also valid.
-    if _name(record) in ("ping", "pong"):
+        frame = data  # Plain ping/pong are also valid.
+    if _name(frame) in ("ping", "pong"):
         return None
-    if not isinstance(record, dict) or not record:
+    if not isinstance(frame, dict) or not frame:
         raise ValueError("Invalid frame")
 
-    cmd = _name(record.get("cmd"))
-    kind = _name(record.get("type"))
-    if kind == "robotmessage":
-        record = record.get("msg")
+    kind = _name(frame.get("type"))
+    record = frame.get("msg") if kind == "robotmessage" else frame
 
     strings = (
         "robotId",
@@ -74,11 +72,12 @@ def decode_frame(data: str) -> ChannelMessage | dict | None:
         or not _number(record.get("type"))
     ):
         # A complete business message takes precedence over control names.
-        if kind != "robotmessage" and (cmd == "directpush" or kind == "msgchg"):
-            if record.get("needAck") is True and _number(record.get("seq")):
-                return {"cmd": "ack", "seq": record["seq"]}
+        cmd = _name(frame.get("cmd"))
+        if cmd == "directpush" or kind == "msgchg":
+            if frame.get("needAck") is True and _number(frame.get("seq")):
+                return {"cmd": "ack", "seq": frame["seq"]}
             return None
-        if kind != "robotmessage" and (cmd or kind or _name(record.get("event"))):
+        if kind != "robotmessage" and (cmd or kind or _name(frame.get("event"))):
             return None
         raise ValueError("Incomplete robot message")
     if record["type"] != 2:

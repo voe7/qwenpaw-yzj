@@ -8,13 +8,20 @@ import unittest
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, call, create_autospec, patch
+from unittest.mock import ANY, AsyncMock, Mock, call, create_autospec, patch
 
 import aiohttp
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = json.loads((ROOT / "plugin.json").read_text())
 URL = "https://example.invalid:8443/send?yzjtype=12&yzjtoken=fake%2Btest"
+MIXED_PUSH = {
+    "cmd": "directPush",
+    "type": "robotMessage",
+    "needAck": True,
+    "seq": 7,
+    "msg": {},
+}
 MESSAGE = {
     "type": 2,
     "robotId": "robot",
@@ -291,6 +298,13 @@ class ProtocolTests(unittest.TestCase):
                 protocol.decode_frame(json.dumps(frame)), {"cmd": "ack", "seq": 0}
             )
 
+    def test_mixed_push_uses_outer_ack_fields(self):
+        self.assertEqual(
+            protocol.decode_frame(json.dumps(MIXED_PUSH)), {"cmd": "ack", "seq": 7}
+        )
+        frame = MIXED_PUSH | {"needAck": False, "msg": {"needAck": True, "seq": 8}}
+        self.assertIsNone(protocol.decode_frame(json.dumps(frame)))
+
     def test_complete_business_frame_takes_precedence_over_control_name(self):
         # classifyWebSocketPayload normalizes a direct message before checking cmd.
         self.assertEqual(incoming(cmd="directPush"), incoming())
@@ -447,11 +461,13 @@ class ChannelTests(unittest.IsolatedAsyncioTestCase):
         await self.start()
         inbox = self.bot._inbox
         owner = asyncio.get_running_loop()
+        inbox.loop = Mock(wraps=owner)
         delivered = []
         self.ctx.receive.side_effect = lambda msg: delivered.append(
             asyncio.get_running_loop()
         )
-        await asyncio.to_thread(inbox.submit, incoming())
+        await asyncio.to_thread(inbox.submit, incoming(content=URL))
+        inbox.loop.call_soon_threadsafe.assert_called_once_with(ANY)
         await asyncio.sleep(0)  # The thread can finish before its callback runs.
         self.assertEqual(delivered, [owner])
         inbox.submit(incoming())
@@ -681,6 +697,20 @@ class ChannelTests(unittest.IsolatedAsyncioTestCase):
             },
             allow_redirects=False,
         )
+
+    async def test_three_mixed_pushes_keep_connection_open(self):
+        for seq in (7, 8, 9):
+            push(self.socket, MIXED_PUSH | {"seq": seq})
+        push(self.socket, MIXED_PUSH | {"msg": MESSAGE})
+        await self.start()
+        await asyncio.sleep(0)
+        self.assertFalse(self.socket.closed)
+        self.client.ws_connect.assert_awaited_once()
+        self.assertEqual(
+            self.socket.send_json.await_args_list,
+            [call({"cmd": "ack", "seq": seq}) for seq in (7, 8, 9)],
+        )
+        self.ctx.receive.assert_called_once_with(incoming())
 
     async def test_only_three_consecutive_invalid_frames_trigger_reconnect(self):
         for data in ["bad", "bad", "pong", "bad", {"type": 2}]:
