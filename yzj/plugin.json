@@ -1,0 +1,12 @@
+{
+  "id": "yzj",
+  "name": "云之家 (YunZhiJia)",
+  "version": "0.1.0",
+  "type": "general",
+  "description": "云之家机器人 WebSocket 入站与 HTTP 文本回复",
+  "entry": { "backend": "main.py" },
+  "sdk": {
+    "version": "1.2.0",
+    "capabilities": ["channels", "messages", "config", "resources", "logging"]
+  }
+}
